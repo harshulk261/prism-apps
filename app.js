@@ -109,10 +109,11 @@ bands.innerHTML = FQ.map((f, i) => `<input type="range" min="-12" max="12" step=
 lab.innerHTML = LB.map(l => `<span><b></b>${l}</span>`).join('');
 pre.innerHTML = Object.keys(PRE).map(k => `<button type="button">${k}</button>`).join('');
 const sl = [...bands.children], vals = [...lab.querySelectorAll('b')], pb = [...pre.children];
-let goal = PRE['V-shape'].slice(), pos = goal.slice(), vel = Array(10).fill(0), filt = null, scope = null, ctx = null, playing = false, noise = null, timer = 0, step = 0, nextT = 0;
+let flat = false, goal = PRE['V-shape'].slice(), pos = goal.slice(), vel = Array(10).fill(0), filt = null, scope = null, ctx = null, playing = false, noise = null, timer = 0, step = 0, nextT = 0;
 const fmt = v => (v < 0 ? '\u2212' : '') + Math.abs(v);
 const label = i => { vals[i].textContent = fmt(goal[i]); sl[i].setAttribute('aria-valuetext', goal[i] + ' decibels'); };
-const tune = i => { if (filt) filt[i].gain.setTargetAtTime(goal[i], ctx.currentTime, .03); };
+const to = i => flat ? 0 : goal[i];   // where a band is heading; flat while you hold Compare
+const tune = i => { if (filt) filt[i].gain.setTargetAtTime(to(i), ctx.currentTime, .03); };
 const mark = name => pb.forEach(b => b.setAttribute('aria-pressed', b.textContent === name));
 goal.forEach((v, i) => { sl[i].value = v; label(i); }); mark('V-shape');
 sl.forEach((s, i) => s.addEventListener('input', () => { const old = goal[i], v = +s.value; goal[i] = pos[i] = v; vel[i] = 0; label(i); tune(i); mark('');
@@ -121,10 +122,10 @@ pb.forEach(b => b.onclick = () => { goal = PRE[b.textContent].slice(); goal.forE
 const bins = new Uint8Array(1024), lvl = new Float32Array(48);
 const wakeE = loop(ec, dt => {
   let busy = playing;
-  for (let i = 0; i < 10; i++) { if (pos[i] === goal[i]) continue;
-    if (still) pos[i] = goal[i]; else { for (let k = 0; k < 4; k++) { vel[i] += ((goal[i] - pos[i]) * 260 - vel[i] * 19) * dt / 4; pos[i] += vel[i] * dt / 4; }
-      if (Math.abs(goal[i] - pos[i]) < .02 && Math.abs(vel[i]) < .05) pos[i] = goal[i]; else busy = true; }
-    sl[i].step = 'any'; sl[i].value = pos[i]; if (pos[i] === goal[i]) sl[i].step = .5; }
+  for (let i = 0; i < 10; i++) { if (pos[i] === to(i)) continue;
+    if (still) pos[i] = to(i); else { for (let k = 0; k < 4; k++) { vel[i] += ((to(i) - pos[i]) * 260 - vel[i] * 19) * dt / 4; pos[i] += vel[i] * dt / 4; }
+      if (Math.abs(to(i) - pos[i]) < .02 && Math.abs(vel[i]) < .05) pos[i] = to(i); else busy = true; }
+    sl[i].step = 'any'; sl[i].value = pos[i]; if (pos[i] === to(i)) sl[i].step = .5; }
   const [x, W, H] = fit(ec), Y = v => KNOB / 2 + (12 - v) / 24 * (H - KNOB), X = i => (i + .5) / 10 * W;
   if (scope && (playing || lvl.some(v => v > .01))) { if (playing) scope.getByteFrequencyData(bins); else busy = true;
     const n = lvl.length, w = W / n; for (let i = 0; i < n; i++) { const f = 24 * Math.pow(800, i / n), v = playing ? bins[Math.min(1023, Math.round(f / ctx.sampleRate * 2048))] / 255 : 0;
@@ -142,11 +143,34 @@ const wakeE = loop(ec, dt => {
 });
 new ResizeObserver(() => wakeE()).observe(ec);
 
+const cmp = $('#cmp');
+const hold = on => { if (flat === on) return; flat = on; cmp.classList.toggle('on', on); cmp.querySelector('span').textContent = on ? 'Without the EQ' : 'Hold to compare'; goal.forEach((_, i) => tune(i)); buzz(10); wakeE(); };
+cmp.addEventListener('pointerdown', e => { if (e.button) return; cmp.setPointerCapture(e.pointerId); hold(true); });
+['pointerup', 'pointercancel', 'lostpointercapture', 'blur'].forEach(t => cmp.addEventListener(t, () => hold(false)));
+cmp.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); hold(true); } });
+cmp.addEventListener('keyup', () => hold(false));
+cmp.addEventListener('contextmenu', e => e.preventDefault());
+
+/* ---------- skin switch ---------- */
+const skB = $$('#skinB button'), skS = $('#skinP .scr'), skI = [...skS.querySelectorAll('img')], skT = $('#skinS');
+let skin = 0, skTm = 0;
+skB.forEach((b, i) => b.onclick = () => { if (i === skin) return; skin = i; buzz(12);
+  skB.forEach((o, k) => o.setAttribute('aria-pressed', k === i)); clearTimeout(skTm);
+  const show = () => { skI.forEach((m, k) => m.classList.toggle('top', k === skin)); skT.textContent = b.textContent + ' is on.'; };
+  if (still) return show();
+  skT.textContent = 'Updating…'; skS.classList.remove('go'); skS.classList.add('busy');
+  skTm = setTimeout(() => { show(); skS.classList.replace('busy', 'go'); buzz([10, 40, 10]); skTm = setTimeout(() => skS.classList.remove('go'), 900); }, 1250); });
+
+/* ---------- a link to a question also opens it ---------- */
+const openQ = () => { const d = location.hash.length > 1 && document.getElementById(location.hash.slice(1)); if (d && d.tagName === 'DETAILS') d.open = true; };
+addEventListener('hashchange', openQ); openQ();
+$$('a[href="#warn-help"]').forEach(a => a.addEventListener('click', () => $('#warn-help').open = true));
+
 /* ---------- the beat, made in the browser after a tap ---------- */
 const playB = $('#play'), aud = $('#aud');
 const build = () => {
   ctx = new (window.AudioContext || window.webkitAudioContext)();
-  filt = FQ.map((f, i) => { const b = ctx.createBiquadFilter(); b.type = i === 0 ? 'lowshelf' : i === 9 ? 'highshelf' : 'peaking'; b.frequency.value = f; b.Q.value = 1.1; b.gain.value = goal[i]; return b; });
+  filt = FQ.map((f, i) => { const b = ctx.createBiquadFilter(); b.type = i === 0 ? 'lowshelf' : i === 9 ? 'highshelf' : 'peaking'; b.frequency.value = f; b.Q.value = 1.1; b.gain.value = to(i); return b; });
   const m = ctx.createGain(), comp = ctx.createDynamicsCompressor(); m.gain.value = .45;
   scope = ctx.createAnalyser(); scope.fftSize = 2048; scope.smoothingTimeConstant = .6;
   filt.reduce((a, b) => (a.connect(b), b)); filt[9].connect(m); m.connect(comp); comp.connect(scope); scope.connect(ctx.destination);
